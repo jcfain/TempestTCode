@@ -1,5 +1,6 @@
-// Only for ESP32s
-#if defined(ARDUINO_ARCH_ESP32)
+// Only for ESP32s, and only when the optional BLE comms feature is enabled.
+// To use: define TEMPEST_TCODE_BLE and install the "ESP32 BLE Arduino" (Bluno) library.
+#if defined(ARDUINO_ARCH_ESP32) && defined(TEMPEST_TCODE_BLE)
 
 #ifndef TCODECOMMS_H
 #define TCODECOMMS_H
@@ -67,4 +68,4 @@ extern TCodeComms tcodecomms;
 
 #endif // COMMS_H
 
-#endif // Only for ESP32s
+#endif // ARDUINO_ARCH_ESP32 && TEMPEST_TCODE_BLE
