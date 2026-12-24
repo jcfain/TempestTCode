@@ -1,4 +1,12 @@
 #include "Axis.h"
+#include <stdio.h>
+
+// Diagnostic hook storage (null = disabled). See setDiagnosticCallback().
+Axis::DiagnosticCallback Axis::_diagCallback = nullptr;
+
+void Axis::setDiagnosticCallback(DiagnosticCallback callback) {
+    _diagCallback = callback;
+}
 
 // ============================================
 //           AXIS HANDLER CLASS
@@ -113,7 +121,57 @@ bool Axis::setAxis()
         // For gradient mode load movement into current parameters using setCubic() function
         case MoveStyle::GRADIENT:
             gradMode = true;
-            setCubic(durationIn,startPosIn,bufferTargetPos,getVelocity(),bufferGradient);   // or however you want to map it
+            {
+                // Capture previous-move state BEFORE getVelocity() runs, because
+                // getVelocity() may auto-fire setTimeout() and mutate startTime/duration.
+                unsigned long diagPrevElapsed = millis() - startTime;
+                uint32_t diagPrevDuration = duration;
+                bool diagPrevRunning = (diagPrevDuration != 0 && diagPrevElapsed < diagPrevDuration);
+                int32_t diagStartGrad = getVelocity();
+
+                // Safety clamp: the inherited start gradient becomes the cubic's
+                // starting tangent. If the axis was mid-sprint (e.g. a bare/short
+                // command interrupted a few ms later by a long gradient move), that
+                // tangent can be thousands of times the average velocity, which
+                // makes the Hermite curve misbehave: a huge positive tangent rockets
+                // far past the target (overshoot), and on long-duration moves the
+                // tangent still dominates the curve so it sags far below the linear
+                // path (undershoot).
+                //
+                // Cap the inherited start gradient so the curve's starting tangent
+                // never exceeds 2x the average velocity (2 * delta / duration).
+                // The 2x headroom preserves genuine gradient smoothness for short /
+                // fast moves, while:
+                //   - legitimate ramp sequences (e.g. L03333I500 -> L06666I500)
+                //     naturally sit at exactly the average velocity and pass through
+                //     unchanged;
+                //   - long moves (e.g. a 375s hold) collapse to a clean, correct
+                //     linear move to the target instead of sagging.
+                int32_t diagDelta = (int32_t)bufferTargetPos - (int32_t)startPosIn;
+                int32_t diagAbsDelta = (diagDelta < 0) ? -diagDelta : diagDelta;
+                // maxStartGrad in gradient units = 2 * average velocity
+                //   = 2 * (absDelta / durationIn) * 100   (the *100 is the TCode
+                //     gradient unit conversion used by setCubic: m0 = grad*duration/100)
+                int32_t maxStartGrad = (durationIn > 0) ? (diagAbsDelta * 200) / (int32_t)durationIn : 0;
+                if (diagStartGrad > maxStartGrad)  diagStartGrad = maxStartGrad;
+                if (diagStartGrad < -maxStartGrad) diagStartGrad = -maxStartGrad;
+
+                setCubic(durationIn, startPosIn, bufferTargetPos, diagStartGrad, bufferGradient);
+                if (_diagCallback) {
+                    char diag[192];
+                    // m0 is the cubic's starting tangent in position units:
+                    // if m0 is huge relative to the position delta, the curve will
+                    // rocket past the target (overshoot) before settling.
+                    int64_t diagM0 = ((int64_t)diagStartGrad * (int64_t)durationIn) / 100;
+                    snprintf(diag, sizeof(diag),
+                        "GRAD %s tgt=%u dur=%lu grad=%ld sGrad=%ld prev[el=%lu du=%lu run=%d] live=%d m0=%lld delta=%d",
+                        name ? name : "?", (unsigned)bufferTargetPos, (unsigned long)durationIn,
+                        (long)bufferGradient, (long)diagStartGrad,
+                        diagPrevElapsed, (unsigned long)diagPrevDuration, diagPrevRunning ? 1 : 0,
+                        liveMode ? 1 : 0, (long long)diagM0, diagDelta);
+                    _diagCallback(diag);
+                }
+            }
             break;
     }
 
@@ -183,6 +241,16 @@ bool Axis::shortCmd(uint32_t& durationIn) {
         // Isolated command, so this is a simple move
         durationIn = SHORT_MOVE_INTERVAL;       
         bufferMoveStyle = MoveStyle::RAMPED;
+    }
+
+    if (_diagCallback) {
+        char diag[192];
+        snprintf(diag, sizeof(diag),
+            "SHORT %s tgt=%u dur=%lu lastInt=%lu meanLive=%lu live=%d use=%d conv=%u",
+            name ? name : "?", (unsigned)bufferTargetPos, (unsigned long)durationIn,
+            lastInterval, (unsigned long)meanLiveInterval,
+            liveMode ? 1 : 0, usePoint ? 1 : 0, (unsigned)liveCovergeSteps);
+        _diagCallback(diag);
     }
 
     // Record the last short command as a data point for future extrapolation
@@ -365,9 +433,24 @@ void Axis::setTimeout() {
 
     // If currently running under a gradient mode, set a deceleration
     if (gradMode || liveMode) {
-        setDecelStop(endPos, getVelocityFromCurve(duration), DECEL_CYCLE_TIME );
+        int32_t diagVel = getVelocityFromCurve(duration);
+        if (_diagCallback) {
+            char diag[160];
+            snprintf(diag, sizeof(diag),
+                "TIMEOUT-decel %s endPos=%u vel=%ld grad=%d live=%d",
+                name ? name : "?", (unsigned)endPos, (long)diagVel, gradMode ? 1 : 0, liveMode ? 1 : 0);
+            _diagCallback(diag);
+        }
+        setDecelStop(endPos, diagVel, DECEL_CYCLE_TIME );
     } else {
         // If we're not doing gradients - simple movement termination
+        if (_diagCallback) {
+            char diag[160];
+            snprintf(diag, sizeof(diag),
+                "TIMEOUT-stop %s endPos=%u live=%d",
+                name ? name : "?", (unsigned)endPos, liveMode ? 1 : 0);
+            _diagCallback(diag);
+        }
         liveMode = false;                 // Live mode times out here
         setMotion(0,endPos,endPos);
     }

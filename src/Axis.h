@@ -71,6 +71,14 @@ public:
   // Immediately halts axis movement
   void stop();
 
+  // Optional movement diagnostic hook. When a callback is registered, the axis
+  // emits formatted messages from movement-critical paths (gradient setup, short
+  // command / live mode, timeout handling). Null by default, in which case all
+  // diagnostic code is a no-op. Used to troubleshoot overshoot without coupling
+  // this library to any specific logging framework.
+  typedef void (*DiagnosticCallback)(const char* message);
+  static void setDiagnosticCallback(DiagnosticCallback callback);
+
 private:
   // Axis name
   const char* name;
@@ -102,6 +110,9 @@ private:
   int64_t coeffB;        // τ² coefficient
   int64_t coeffC;        // τ   coefficient
   int64_t coeffD;        // constant term
+
+  // Diagnostic hook (null = disabled). Static so the firmware can register it once.
+  static DiagnosticCallback _diagCallback;
 
   // Short command handler function
   // Returns true if the current movement command should be skipped
